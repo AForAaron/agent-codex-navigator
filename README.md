@@ -130,7 +130,7 @@ packages/preview/       独立预览（多 thread fixture + 假对话区）
 packages/plugin/        面板 UI + Explodex 入口（默认不注入；lock 默认 no-op）
 vendor/explodex-sdk/    官方 d.ts 快照
 docs/                   架构 / PHASE2_PLAN / PHASE3_TO_9_PLAN / Safe Mode
-backups/                读取备份
+backups/                本地校验备份（不入库）
 ```
 
 ## 许可证与关系

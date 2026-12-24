@@ -6,9 +6,8 @@ dist/
 *.sqlite-wal
 .env
 .env.*
-backups/*/
-!backups/BACKUP_MANIFEST.md
-!backups/LATEST.txt
+backups/
+tmp/
 
 # local Claude Code harness state (permissions etc.) — never commit
 .claude/
@@ -19,5 +18,3 @@ __pycache__/
 
 # design-review screenshots and scratch output (may contain personal UI content)
 .impeccable/
-tmp/*
-!tmp/preview-rail.png
