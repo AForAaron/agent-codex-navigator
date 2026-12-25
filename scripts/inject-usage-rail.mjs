@@ -5,7 +5,9 @@
  * run before Codex mounts. Reads no conversation data and touches no app files.
  */
 import { readFile } from "node:fs/promises";
-import { spawn, execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { createRestartControl, restartSource } from "./restart-control.mjs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createRendererConnection } from "./renderer-connection.mjs";
@@ -29,9 +31,9 @@ const bootSource = `(() => {
     if (!document.head || !document.body) return;
     observer.disconnect();
     if (window.Explodex?.plugins?.list?.().includes("codex-navigator")) return;
-    try {\nif (!window.Explodex) {\n${sdkSource}\n}\nwindow.__CODEX_USAGE_RAIL_SESSION__ = true;\nwindow.__CODEX_CHAT_NAV_SESSION__ = true;\n${pluginSource}\n
+    try {\nif (!window.Explodex) {\n${sdkSource}\n}\nwindow.__CODEX_USAGE_RAIL_SESSION__ = true;\nwindow.__CODEX_CHAT_NAV_SESSION__ = true;\n${pluginSource}\n${restartSource}\n
       // Explodex's built-in shell adds its own rail entry, which widens the native 52 px rail and
-      // pushes the quota/provider controls out of their slot. It cannot be unloaded, so hide it.
+      // pushes the quota/restart controls out of their slot. It cannot be unloaded, so hide it.
       if (!document.getElementById("cn-hide-explodex-shell")) {
         const hide = document.createElement("style");
         hide.id = "cn-hide-explodex-shell";
@@ -61,8 +63,20 @@ const appPid = Number(execFileSync("/usr/sbin/lsof", ["-nP", "-t", `-iTCP:${port
 const appRunning = () => {
   try { process.kill(appPid, 0); return true; } catch (error) { return error.code === "EPERM"; }
 };
+const requestRestart = createRestartControl({
+  marker: join(homedir(), "Library/Application Support/CodexNavigator/restart-requested"),
+  quit: () => promisify(execFile)("/usr/bin/osascript", ["-e", 'tell application id "com.openai.codex" to quit']),
+  reply: reply => send("Runtime.evaluate", { expression: `window.__cnRestartReply?.(${JSON.stringify(reply)})` }),
+});
 const renderer = createRendererConnection({ port,
+  onEvent: message => {
+    if (message.method === "Runtime.bindingCalled" && message.params?.name === "__cnRestartRequest" && typeof message.params.payload === "string" && message.params.payload.length <= 256) {
+      void requestRestart(message.params.payload).catch(error => console.error("Restart request failed:", error.message));
+    }
+  },
   onReconnect: async (rawSend) => {
+    await rawSend("Runtime.enable");
+    await rawSend("Runtime.addBinding", { name: "__cnRestartRequest" });
     await rawSend("Page.enable");
     await rawSend("Page.addScriptToEvaluateOnNewDocument", { source: bootSource, world: "MAIN" });
     const state = await rawSend("Runtime.evaluate", {
@@ -75,6 +89,7 @@ const renderer = createRendererConnection({ port,
       const loaded = await rawSend("Runtime.evaluate", { expression, awaitPromise: true });
       if (loaded?.exceptionDetails) throw new Error("Renderer plugin recovery failed");
     }
+    await rawSend("Runtime.evaluate", { expression: restartSource });
     console.log("Renderer connection recovered; native quota subscription is active.");
   },
 });
@@ -84,13 +99,15 @@ const appTimer = setInterval(() => {
 }, 2000);
 
 try {
+  await send("Runtime.enable");
+  await send("Runtime.addBinding", { name: "__cnRestartRequest" });
   await send("Page.enable");
   await send("Page.addScriptToEvaluateOnNewDocument", { source: bootSource, world: "MAIN" });
   if (attach) {
     const existing = await send("Runtime.evaluate", { expression: "!!window.Explodex", returnByValue: true });
     if (!existing?.result?.value) throw new Error("Attach requires an existing Explodex session");
     await send("Runtime.evaluate", { expression: `window.Explodex.plugins.unload("codex-navigator")`, awaitPromise: true });
-    const loaded = await send("Runtime.evaluate", { expression: pluginSource, awaitPromise: true });
+    const loaded = await send("Runtime.evaluate", { expression: pluginSource + "\n" + restartSource, awaitPromise: true });
     if (loaded?.exceptionDetails) throw new Error("Updated plugin could not be attached");
   } else {
     // Reloading while Codex is still bootstrapping aborts its startup ("ChatGPT failed to start",
@@ -120,9 +137,6 @@ try {
     if (state?.loaded) break;
   }
   if (!state?.loaded) throw new Error(`Plugin did not load after renderer reload: ${JSON.stringify(state)}`);
-  const providerRail = spawn(process.execPath, [join(root, "scripts", "provider-rail-session.mjs")], {
-    env: { ...process.env, EXPLODEX_DEBUG_PORT: String(port) }, stdio: ["ignore", "inherit", "inherit"],
-  });
   console.log("Codex usage rail now follows the native quota cache; no independent quota polling. Keep this session running; Ctrl+C unloads the plugin.");
   try {
     // The renderer subscribes locally. CDP only installs/removes UI, not quota data.
@@ -131,11 +145,10 @@ try {
       if (stopping || !appRunning()) resolve();
     });
   } finally {
-    providerRail.kill("SIGTERM");
     if (appRunning()) {
       try {
         await send("Runtime.evaluate", {
-          expression: `window.Explodex?.plugins?.unload?.("codex-navigator")`,
+          expression: `window.__cnRestartDispose?.(); window.Explodex?.plugins?.unload?.("codex-navigator")`,
           awaitPromise: true,
         }, 3000);
       } catch { /* App may already have exited. */ }

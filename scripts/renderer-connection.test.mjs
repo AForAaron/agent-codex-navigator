@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createRendererConnection } from "./renderer-connection.mjs";
 
-function fixture() {
+function fixture(onEvent = () => {}) {
   const sockets = [];
   let targets = 0, recovered = 0;
   class Socket {
@@ -21,7 +21,7 @@ function fixture() {
     close() { this.readyState = 3; this.onclose?.(); }
   }
   const channel = createRendererConnection({
-    WebSocketImpl: Socket, discover: async () => `target-${++targets}`,
+    onEvent, WebSocketImpl: Socket, discover: async () => `target-${++targets}`,
     onReconnect: async rawSend => { await rawSend("Page.enable"); recovered++; },
   });
   return { channel, sockets, recovered: () => recovered };
@@ -46,4 +46,19 @@ test("a closed renderer channel recovers but explicit shutdown does not reconnec
   channel.close();
   await assert.rejects(channel.send("Runtime.evaluate"), /closed/);
   assert.equal(sockets.length, 2);
+});
+
+
+test("runtime events reach the handler without consuming RPC responses, and stale sockets are ignored", async () => {
+  const events = [];
+  const { channel, sockets } = fixture(event => events.push(event));
+  await channel.connect();
+  const event = { method: "Runtime.bindingCalled", params: { name: "__cnRestartRequest", payload: "{}" } };
+  sockets[0].onmessage({ data: JSON.stringify(event) });
+  assert.deepEqual(events, [event]);
+  assert.equal((await channel.send("Runtime.evaluate")).target, "target-1");
+  sockets[0].close(); await channel.connect();
+  sockets[0].onmessage({ data: JSON.stringify(event) });
+  assert.equal(events.length, 1);
+  channel.close();
 });

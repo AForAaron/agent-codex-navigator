@@ -1,6 +1,6 @@
 /** Rebuild a local renderer channel after sleep, timeout or target replacement. */
 export function createRendererConnection({ port, WebSocketImpl = WebSocket, discover,
-  onReconnect = async () => {}, onDisconnect = () => {} }) {
+  onReconnect = async () => {}, onDisconnect = () => {}, onEvent = () => {} }) {
   const getTarget = discover ?? (async () => {
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(3000) }).then(r => r.json());
     const target = targets.find(t => t.type === "page" && t.url === "app://-/index.html" && t.webSocketDebuggerUrl);
@@ -47,7 +47,7 @@ export function createRendererConnection({ port, WebSocketImpl = WebSocket, disc
         let message;
         try { message = JSON.parse(String(event.data)); } catch { return; }
         const waiter = pending.get(message.id);
-        if (!waiter) return;
+        if (!waiter) { if (message.method) onEvent(message); return; }
         pending.delete(message.id);
         if (message.error) waiter.reject(new Error(message.error.message));
         else waiter.resolve(message.result);

@@ -15,7 +15,18 @@ APP="/Applications/ChatGPT.app"
 PLUGIN="${HOME}/.explodex/plugins/codex-navigator"
 LOG_DIR="${HOME}/Library/Logs/CodexNavigator"
 BACKGROUND=0
-[[ "${1:-}" == "--background" ]] && BACKGROUND=1
+ATTACH=0
+for arg in "$@"; do
+  case "$arg" in
+    --background) BACKGROUND=1 ;;
+    --attach) ATTACH=1 ;;
+    *) echo "Unknown argument: $arg" >&2; exit 2 ;;
+  esac
+done
+if (( ATTACH )) && [[ -z "${EXPLODEX_DEBUG_PORT:-}" ]]; then
+  echo "Attach requires the existing Navigator debug port." >&2
+  exit 2
+fi
 
 # Apps launched from Finder/Dock get a minimal PATH; node and codex live in Homebrew.
 export PATH="/opt/homebrew/bin:/usr/local/bin:${PATH}"
@@ -61,7 +72,7 @@ if ! /usr/bin/codesign --verify --strict "$APP"; then
 fi
 # No early `exit` in awk: under pipefail, ps would get SIGPIPE and silently abort the script.
 running_args="$(/bin/ps -axo args= | /usr/bin/awk '/^\/Applications\/ChatGPT[.]app\/Contents\/MacOS\/ChatGPT([[:space:]]|$)/ && !found {print; found=1}')"
-if [[ -n "$running_args" ]]; then
+if [[ -n "$running_args" ]] && (( ! ATTACH )); then
   if [[ "$running_args" == *"--remote-debugging-port="* ]]; then
     # Already started by Codex Navigator: just bring it to the front.
     echo "Codex is already running with Codex Navigator; activating it."
@@ -70,12 +81,14 @@ if [[ -n "$running_args" ]]; then
   fi
   fail "Codex 已经在运行（普通模式）。请先完全退出 Codex（⌘Q），再从 Codex Navigator 打开。"
 fi
-if /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+if (( ! ATTACH )) && /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
   fail "端口 ${PORT} 已被占用，请重试。"
 fi
 
-echo "Opening signed ChatGPT.app with local debug port ${PORT}..."
-/usr/bin/open -a "$APP" --args "--remote-debugging-port=${PORT}"
+if (( ! ATTACH )); then
+  echo "Opening signed ChatGPT.app with local debug port ${PORT}..."
+  /usr/bin/open -a "$APP" --args "--remote-debugging-port=${PORT}"
+fi
 ready=false
 for _ in {1..60}; do
   if /usr/bin/curl --silent --fail --max-time 1 "http://127.0.0.1:${PORT}/json/version" >/dev/null; then
@@ -94,7 +107,9 @@ if [[ "$owner_args" != "$APP/Contents/MacOS/ChatGPT"* ]]; then
 fi
 
 echo "Loading Codex Navigator, Chat directory, and the native quota subscription..."
-if ! EXPLODEX_DEBUG_PORT="$PORT" node "$ROOT/scripts/inject-usage-rail.mjs"; then
+set --
+if (( ATTACH )); then set -- --attach; fi
+if ! EXPLODEX_DEBUG_PORT="$PORT" node "$ROOT/scripts/inject-usage-rail.mjs" "$@"; then
   # Distinguish "Codex was quit" (normal end) from a real load failure.
   if /bin/ps -p "$owner_pid" >/dev/null 2>&1; then
     replacement_ready=false
@@ -114,7 +129,7 @@ if ! EXPLODEX_DEBUG_PORT="$PORT" node "$ROOT/scripts/inject-usage-rail.mjs"; the
 fi
 echo "Session ended: $(date '+%Y-%m-%d %H:%M:%S')"
 
-# Restart requested from the in-Codex provider panel ("重启 Codex 以应用"): reopen through Navigator.
+# Restart requested from the standalone Navigator restart button: reopen through Navigator.
 # The marker is deleted before relaunching so a failure can never loop.
 RESTART_FLAG="${HOME}/Library/Application Support/CodexNavigator/restart-requested"
 if [[ -f "$RESTART_FLAG" ]]; then
@@ -122,7 +137,7 @@ if [[ -f "$RESTART_FLAG" ]]; then
   rm -f "$RESTART_FLAG"
   now_ms=$(( $(date +%s) * 1000 ))
   if [[ "$requested_ms" =~ ^[0-9]+$ ]] && (( now_ms - requested_ms < 120000 )); then
-    echo "Restart requested from the provider panel; waiting for Codex to quit..."
+    echo "Restart requested from Navigator; waiting for Codex to quit..."
     for _ in {1..120}; do
       [[ -z "$(/bin/ps -axo args= | /usr/bin/awk '/^\/Applications\/ChatGPT[.]app\/Contents\/MacOS\/ChatGPT([[:space:]]|$)/ && !found {print; found=1}')" ]] && break
       sleep 0.5
