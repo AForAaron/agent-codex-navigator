@@ -43,8 +43,6 @@ npm test
 
 非官方项目，与 OpenAI 无关联。
 
-<!-- readme-skeleton: 顶部为统一骨架，其下为原文，未删减 -->
-
 ---
 
 
